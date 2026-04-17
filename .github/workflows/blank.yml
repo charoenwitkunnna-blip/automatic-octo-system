@@ -1,36 +1,210 @@
-# This is a basic workflow to help you get started with Actions
+name: 🚀 CrazyGames Sticky Orbit Bot
 
-name: CI
-
-# Controls when the workflow will run
 on:
-  # Triggers the workflow on push or pull request events but only for the "main" branch
-  push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
+  workflow_dispatch: # Manually trigger from the GitHub Actions tab
 
-  # Allows you to run this workflow manually from the Actions tab
-  workflow_dispatch:
-
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
 jobs:
-  # This workflow contains a single job called "build"
-  build:
-    # The type of runner that the job will run on
+  run-bot:
     runs-on: ubuntu-latest
-
-    # Steps represent a sequence of tasks that will be executed as part of the job
+    
     steps:
-      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
-      - uses: actions/checkout@v4
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
 
-      # Runs a single command using the runners shell
-      - name: Run a one-line script
-        run: echo Hello, world!
-
-      # Runs a set of commands using the runners shell
-      - name: Run a multi-line script
+      - name: 📦 Install Dependencies
         run: |
-          echo Add other actions to build,
-          echo test, and deploy your project.
+          pip install selenium
+
+      - name: 📝 Generate Bot Script
+        # We use a bash EOF block to create the Python file directly inside the VM
+        run: |
+          cat << 'EOF' > bot.py
+          import time
+          import math
+          import sys
+          from selenium import webdriver
+          from selenium.webdriver.chrome.options import Options
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.common.keys import Keys
+          from selenium.webdriver.common.action_chains import ActionChains
+          from selenium.common.exceptions import JavascriptException
+
+          def setup_driver():
+              options = Options()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1920,1080")
+              options.add_argument("--no-sandbox")
+              options.add_argument("--disable-dev-shm-usage")
+              options.add_argument("--mute-audio")
+              options.add_argument("--disable-blink-features=AutomationControlled")
+              return webdriver.Chrome(options=options)
+
+          def find_game_frame(driver):
+              """Locates the iframe containing the game variables on CrazyGames."""
+              iframes = driver.find_elements(By.TAG_NAME, "iframe")
+              for i, frame in enumerate(iframes):
+                  try:
+                      driver.switch_to.frame(frame)
+                      exists = driver.execute_script("return typeof moon !== 'undefined';")
+                      if exists:
+                          print(f"✅ Connected to Game Context (Iframe {i})", flush=True)
+                          return True
+                      if find_game_frame(driver):
+                          return True
+                      driver.switch_to.parent_frame()
+                  except:
+                      driver.switch_to.parent_frame()
+                      continue
+              return False
+
+          def get_game_state(driver):
+              script = """
+              if (typeof moon === 'undefined') return null;
+              return {
+                  isGameActive: isGameActive,
+                  score: score,
+                  moon: {
+                      x: moon.x, y: moon.y, angle: moon.angle, state: moon.state,
+                      currentPlanet: moon.currentPlanet ? { x: moon.currentPlanet.x, y: moon.currentPlanet.y, orbitSpeed: moon.currentPlanet.orbitSpeed } : null
+                  },
+                  planets: planets.map(p => ({ x: p.x, y: p.y, gravityRadius: p.gravityRadius }))
+              };
+              """
+              try:
+                  return driver.execute_script(script)
+              except JavascriptException:
+                  return None
+
+          def should_jump(state):
+              m = state['moon']
+              if m['state'] != 'orbiting' or not m['currentPlanet']:
+                  return False
+
+              direction = 1 if m['currentPlanet']['orbitSpeed'] > 0 else -1
+              jump_angle = m['angle'] + (math.pi / 2 * direction)
+              
+              curr_x, curr_y = m['x'], m['y']
+              vx = math.cos(jump_angle) * 18 
+              vy = math.sin(jump_angle) * 18
+
+              for _ in range(45): 
+                  curr_x += vx
+                  curr_y += vy
+                  for p in state['planets']:
+                      if p['x'] == m['currentPlanet']['x'] and p['y'] == m['currentPlanet']['y']:
+                          continue
+                      dist = math.sqrt((curr_x - p['x'])**2 + (curr_y - p['y'])**2)
+                      if dist < (p['gravityRadius'] * 0.95):
+                          if p['y'] < m['currentPlanet']['y'] + 50: 
+                              return True
+              return False
+
+          def main():
+              driver = setup_driver()
+              print("⏳ Loading CrazyGames...", flush=True)
+              driver.get("https://www.crazygames.com/game/sticky-orbit")
+              
+              # CrazyGames is heavy, give it generous time to load iframes
+              time.sleep(15)
+              driver.save_screenshot("screenshot_01_loaded.png")
+              print("📸 Saved site loaded screenshot.", flush=True)
+
+              if not find_game_frame(driver):
+                  print("❌ Failed to find game iframe.", flush=True)
+                  driver.quit()
+                  return
+
+              time.sleep(2)
+              
+              # Attempt to click the Start button using JS
+              try:
+                  start_btn = driver.find_element(By.ID, "start-button")
+                  if start_btn.is_displayed():
+                      driver.execute_script("arguments[0].click();", start_btn)
+                      print("▶️ Clicked Start Button!", flush=True)
+              except Exception as e:
+                  print("Could not find/click start button automatically (might be behind UI).", flush=True)
+
+              # Sending Spacebar just in case to start
+              ActionChains(driver).send_keys(Keys.SPACE).perform()
+              
+              time.sleep(3)
+              driver.save_screenshot("screenshot_02_playing.png")
+              print("📸 Saved active gameplay screenshot.", flush=True)
+
+              last_planet_pos = None
+              orbit_start_time = time.time()
+              PANIC_THRESHOLD = 3.0 
+              loop_count = 0
+
+              print("🤖 Bot Active. Playing forever...", flush=True)
+
+              while True:
+                  state = get_game_state(driver)
+                  if not state:
+                      time.sleep(0.5)
+                      continue
+
+                  # UI / Restart Logic
+                  if not state['isGameActive']:
+                      for btn_id in ["skip-revive-btn", "restart-button", "start-button"]:
+                          try:
+                              btn = driver.find_element(By.ID, btn_id)
+                              if btn.is_displayed(): 
+                                  driver.execute_script("arguments[0].click();", btn)
+                          except: pass
+                      time.sleep(1)
+                      orbit_start_time = time.time() 
+                      continue
+
+                  # Gameplay Logic
+                  m = state['moon']
+                  
+                  loop_count += 1
+                  if loop_count % 200 == 0:
+                      print(f"🌌 Score: {state['score']}m | Stuck Timer: {max(0, PANIC_THRESHOLD - (time.time() - orbit_start_time)):.1f}s", flush=True)
+
+                  if m['state'] == 'orbiting' and m['currentPlanet']:
+                      current_pos = (m['currentPlanet']['x'], m['currentPlanet']['y'])
+                      if current_pos != last_planet_pos:
+                          last_planet_pos = current_pos
+                          orbit_start_time = time.time()
+
+                      success_path = should_jump(state)
+                      stuck_too_long = (time.time() - orbit_start_time) > PANIC_THRESHOLD
+
+                      if success_path or stuck_too_long:
+                          if stuck_too_long:
+                              print("⚠️ Panic Jump!", flush=True)
+                          ActionChains(driver).send_keys(Keys.SPACE).perform()
+                          time.sleep(0.4) 
+                          orbit_start_time = time.time() 
+
+                  time.sleep(0.02)
+
+          if __name__ == "__main__":
+              main()
+          EOF
+
+      - name: 🤖 Run Bot Background Task
+        run: |
+          # Runs in the background and logs to bot.log
+          nohup python bot.py > bot.log 2>&1 &
+
+      - name: ⏱️ Wait for Bot Initialization
+        # Allow 45 seconds for the bot to load the site, traverse the iframes, and take pictures
+        run: sleep 45
+
+      - name: 📸 Upload Proof Screenshots & Logs
+        uses: actions/upload-artifact@v4
+        with:
+          name: bot-proof-artifacts
+          path: |
+            *.png
+            bot.log
+
+      - name: ♾️ Keep Alive
+        # 21600 seconds = 6 hours. The GitHub VM will shut down automatically when the limit is reached.
+        run: sleep 21600
